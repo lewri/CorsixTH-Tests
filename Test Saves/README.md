@@ -3,14 +3,14 @@ This folder contains a test snapshot of a CorsixTH game based on the each releas
 A guide on what parameters create the test are also included below. You will need a copy of Theme Hospital to open these files.
 
 ----------------------------
-*Version 1.0 - June 2025*\
+*Version 1.1 - November 2026*\
 For layout guides see `layout_p1.png` and `layout_p4.png` and `plots.png`
 
 **Building a test save for release**\
 In order to keep saves as close to being set up as similarly as possible the following steps details how to make a test save from a release. 
 This save isn't designed to replicate a perfect hospital and should simulate some level of management issues.
 
-Notes: Enable debug and 'build while paused' in the configuration file before starting, if not already. Also make sure 'Allow blocking off areas' and 'Wage requests' is disabled/denied.
+Notes: Enable debug and 'build while paused' in the configuration file before starting, if not already. Also make sure 'Allow blocking off areas' is set to Partially Allowed and 'Wage requests' is disabled/denied.
 
 1. Launch the final release version of CorsixTH for the save you want to make
 2. Start a new campaign with normal difficulty (doctor)
@@ -57,3 +57,8 @@ Remove all staff from room once achieved (do not move during training to the ope
   f. Salary raises - always accept\
   g. Do not manually move staff\
   12. Save game on September 1st labelled `xx test save` where xx is the release number e.g. 0.68.0
+
+-----------------------------
+Changelog:
+v1.1 - Updated blocking off areas to new method for selection
+v1.0 - initial version
