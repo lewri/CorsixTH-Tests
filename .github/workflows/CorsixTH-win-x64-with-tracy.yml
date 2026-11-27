@@ -1,0 +1,187 @@
+name: Build portable CorsixTH with Tracy
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: "CorsixTH repository, for example CorsixTH/CorsixTH or user/fork"
+        required: true
+        default: "CorsixTH/CorsixTH"
+        type: string
+      ref:
+        description: "Branch, tag, SHA, or PR ref such as refs/pull/123/head"
+        required: true
+        default: "master"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PRESET: win-x64-rel
+  TRACY_VERSION: "0.13.1"
+  VCPKG_ROOT: ${{ github.workspace }}\\vcpkg
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\\vcpkg-bincache
+  VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,readwrite"
+
+jobs:
+  build:
+    name: Windows x64 portable
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout CorsixTH source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          path: corsixth
+
+      - name: Checkout Tracy 0.13.1
+        uses: actions/checkout@v4
+        with:
+          repository: wolfpld/tracy
+          ref: v${{ env.TRACY_VERSION }}
+          fetch-depth: 1
+          path: tracy
+
+      - name: Set artifact name
+        working-directory: corsixth
+        run: |
+          $repo = '${{ inputs.repository }}'.Replace('/', '-')
+          $ref = '${{ inputs.ref }}' -replace '[\\/:*?"<>|]', '-'
+          "ARTIFACT_NAME=CorsixTH-$repo-$ref-Windows-x64-Tracy-$env:TRACY_VERSION" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Extract vcpkg baseline
+        id: vcpkg-baseline
+        working-directory: corsixth
+        run: |
+          $config = Get-Content vcpkg-configuration.json | ConvertFrom-Json
+          $baseline = $config.'default-registry'.baseline
+          "baseline=$baseline" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Checkout vcpkg
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ steps.vcpkg-baseline.outputs.baseline }}
+          fetch-depth: 0
+          path: vcpkg
+
+      - name: Bootstrap vcpkg
+        shell: cmd
+        run: |
+          cd /d "%VCPKG_ROOT%"
+          bootstrap-vcpkg.bat -disableMetrics
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ env.PRESET }}-${{ hashFiles('corsixth/vcpkg.json', 'corsixth/vcpkg-configuration.json') }}
+          restore-keys: |
+            vcpkg-${{ env.PRESET }}-
+
+      - name: Create build directories
+        run: |
+          New-Item -ItemType Directory -Force -Path `
+            $env:VCPKG_DEFAULT_BINARY_CACHE, `
+            "$env:GITHUB_WORKSPACE\\tracy-install", `
+            "$env:GITHUB_WORKSPACE\\artifact" | Out-Null
+
+      # Install Tracy as a CMake package. CorsixTH's WITH_TRACY option can then
+      # resolve the exact client version through CMAKE_PREFIX_PATH.
+      - name: Configure Tracy client 0.13.1
+        run: |
+          cmake -S tracy -B tracy-build -A x64 `
+            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE\\tracy-install" `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DTRACY_ENABLE=ON `
+            -DTRACY_ON_DEMAND=ON
+
+      - name: Build and install Tracy client
+        run: |
+          cmake --build tracy-build --config RelWithDebInfo --target INSTALL --parallel
+
+      # Build the matching viewer so the artifact is self-contained: the game,
+      # Tracy client integration, and tracy-profiler.exe all use version 0.13.1.
+      - name: Configure Tracy profiler 0.13.1
+        run: |
+          cmake -S tracy/profiler -B tracy-profiler-build -A x64 `
+            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE\\tracy-profiler-install" `
+            -DNO_ISA_EXTENSIONS=ON
+
+      - name: Build and install Tracy profiler
+        run: |
+          cmake --build tracy-profiler-build --config Release --target INSTALL --parallel
+
+      - name: Configure CorsixTH with Tracy
+        working-directory: corsixth
+        shell: cmd
+        run: |
+          cmake --preset "%PRESET%" ^
+            -DVCPKG_INSTALL_OPTIONS="--x-abi-tools-use-exact-versions" ^
+            -DBUILD_ANIMVIEW=OFF ^
+            -DWITH_TRACY=ON ^
+            -DTracy_DIR="%GITHUB_WORKSPACE%\\tracy-install\\lib\\cmake\\Tracy" ^
+            -DCMAKE_PREFIX_PATH="%GITHUB_WORKSPACE%\\tracy-install"
+
+      - name: Build CorsixTH
+        working-directory: corsixth
+        shell: cmd
+        run: cmake --build --preset "%PRESET%" --config RelWithDebInfo --parallel --verbose
+
+      - name: Run CorsixTH tests
+        working-directory: corsixth
+        shell: cmd
+        run: ctest --preset "%PRESET%" -C RelWithDebInfo --output-on-failure
+
+      - name: Install portable CorsixTH
+        working-directory: corsixth
+        run: |
+          cmake --install "build/$env:PRESET" `
+            --prefix "$env:GITHUB_WORKSPACE\\artifact" `
+            --config RelWithDebInfo
+
+      - name: Add Tracy profiler and licence to package
+        run: |
+          $destination = "$env:GITHUB_WORKSPACE\\artifact\\CorsixTH\\Tracy"
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+
+          $profiler = Get-ChildItem `
+            "$env:GITHUB_WORKSPACE\\tracy-profiler-install" `
+            -Filter tracy-profiler.exe -Recurse | Select-Object -First 1
+          if (-not $profiler) {
+            throw "tracy-profiler.exe was not installed"
+          }
+
+          Copy-Item $profiler.FullName $destination
+          Copy-Item "$env:GITHUB_WORKSPACE\\tracy\\LICENSE" `
+            "$destination\\LICENSE-Tracy.txt"
+          @"
+          CorsixTH was compiled with Tracy $env:TRACY_VERSION enabled.
+          Start tracy-profiler.exe, then launch CorsixTH and connect to it.
+          "@ | Set-Content "$destination\\README.txt"
+
+      - name: Verify portable package
+        run: |
+          Get-ChildItem "$env:GITHUB_WORKSPACE\\artifact\\CorsixTH" -Recurse
+          if (-not (Test-Path "$env:GITHUB_WORKSPACE\\artifact\\CorsixTH\\CorsixTH.exe")) {
+            throw "CorsixTH.exe is missing from the portable package"
+          }
+          if (-not (Test-Path "$env:GITHUB_WORKSPACE\\artifact\\CorsixTH\\Tracy\\tracy-profiler.exe")) {
+            throw "tracy-profiler.exe is missing from the portable package"
+          }
+
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: artifact/CorsixTH
+          if-no-files-found: error
+          compression-level: 9
