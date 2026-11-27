@@ -22,6 +22,7 @@ env:
   VCPKG_ROOT: ${{ github.workspace }}\\vcpkg
   VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\\vcpkg-bincache
   VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,readwrite"
+  VCPKG_DOWNLOADS: ${{ github.workspace }}\\vcpkg-downloads
 
 jobs:
   build:
@@ -72,19 +73,12 @@ jobs:
           cd /d "%VCPKG_ROOT%"
           bootstrap-vcpkg.bat -disableMetrics
 
-      - name: Restore vcpkg binary cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-${{ env.PRESET }}-${{ hashFiles('corsixth/vcpkg.json', 'corsixth/vcpkg-configuration.json') }}
-          restore-keys: |
-            vcpkg-${{ env.PRESET }}-
-
       - name: Create build directories
         run: |
           New-Item -ItemType Directory -Force -Path `
             $env:VCPKG_DEFAULT_BINARY_CACHE, `
-            "$env:GITHUB_WORKSPACE\\artifact" | Out-Null
+            $env:VCPKG_DOWNLOADS, `
+            "$env:GITHUB_WORKSPACE\artifact" | Out-Null
 
       # CorsixTH already declares Tracy through its vcpkg feature. Add the GUI
       # tools feature so the matching profiler is available for packaging too.
@@ -104,6 +98,18 @@ jobs:
           $tracy.features = @($tracy.features + "gui-tools" | Select-Object -Unique)
           $manifest | ConvertTo-Json -Depth 100 | Set-Content $manifestPath
 
+      - name: Restore vcpkg caches
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+            ${{ env.VCPKG_DOWNLOADS }}
+          key: vcpkg-${{ runner.os }}-${{ env.PRESET }}-${{ steps.vcpkg-baseline.outputs.baseline }}-${{ hashFiles('corsixth/vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ env.PRESET }}-${{ steps.vcpkg-baseline.outputs.baseline }}-
+            vcpkg-${{ runner.os }}-${{ env.PRESET }}-
+
       - name: Configure CorsixTH with Tracy
         working-directory: corsixth
         shell: cmd
@@ -111,7 +117,17 @@ jobs:
           cmake --preset "%PRESET%" ^
             -DVCPKG_INSTALL_OPTIONS="--x-abi-tools-use-exact-versions" ^
             -DBUILD_ANIMVIEW=OFF ^
-            -DWITH_TRACY=ON
+            -DWITH_TRACY=ON ^
+            -DCMAKE_CXX_FLAGS="/DNOMINMAX"
+
+      - name: Save vcpkg caches
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+            ${{ env.VCPKG_DOWNLOADS }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Build CorsixTH
         working-directory: corsixth
