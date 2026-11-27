@@ -19,7 +19,6 @@ permissions:
 
 env:
   PRESET: win-x64-rel
-  TRACY_VERSION: "0.13.1"
   VCPKG_ROOT: ${{ github.workspace }}\\vcpkg
   VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\\vcpkg-bincache
   VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,readwrite"
@@ -41,21 +40,15 @@ jobs:
           fetch-depth: 0
           path: corsixth
 
-      - name: Checkout Tracy 0.13.1
-        uses: actions/checkout@v4
-        with:
-          repository: wolfpld/tracy
-          ref: v${{ env.TRACY_VERSION }}
-          fetch-depth: 1
-          path: tracy
-
       - name: Set artifact name
+        id: artifact-name
         working-directory: corsixth
         run: |
           $repo = '${{ inputs.repository }}'.Replace('/', '-')
-          $ref = '${{ inputs.ref }}' -replace '[\\/:*?"<>|]', '-'
-          "ARTIFACT_NAME=CorsixTH-$repo-$ref-Windows-x64-Tracy-$env:TRACY_VERSION" |
-            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $ref = '${{ inputs.ref }}' -replace '[\/:*?"<>|]', '-'
+          $name = "CorsixTH-$repo-$ref-Windows-x64-Tracy"
+          "name=$name" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Extract vcpkg baseline
         id: vcpkg-baseline
@@ -91,34 +84,25 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path `
             $env:VCPKG_DEFAULT_BINARY_CACHE, `
-            "$env:GITHUB_WORKSPACE\\tracy-install", `
             "$env:GITHUB_WORKSPACE\\artifact" | Out-Null
 
-      # Install Tracy as a CMake package. CorsixTH's WITH_TRACY option can then
-      # resolve the exact client version through CMAKE_PREFIX_PATH.
-      - name: Configure Tracy client 0.13.1
+      # CorsixTH already declares Tracy through its vcpkg feature. Add the GUI
+      # tools feature so the matching profiler is available for packaging too.
+      - name: Enable Tracy GUI tools in vcpkg manifest
+        working-directory: corsixth
         run: |
-          cmake -S tracy -B tracy-build -A x64 `
-            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE\\tracy-install" `
-            -DBUILD_SHARED_LIBS=OFF `
-            -DTRACY_ENABLE=ON `
-            -DTRACY_ON_DEMAND=ON
+          $manifestPath = "vcpkg.json"
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          $tracy = $manifest.features.tracy.dependencies |
+            Where-Object { $_.name -eq "tracy" } |
+            Select-Object -First 1
 
-      - name: Build and install Tracy client
-        run: |
-          cmake --build tracy-build --config RelWithDebInfo --target INSTALL --parallel
+          if (-not $tracy) {
+            throw "The CorsixTH vcpkg manifest has no Tracy dependency"
+          }
 
-      # Build the matching viewer so the artifact is self-contained: the game,
-      # Tracy client integration, and tracy-profiler.exe all use version 0.13.1.
-      - name: Configure Tracy profiler 0.13.1
-        run: |
-          cmake -S tracy/profiler -B tracy-profiler-build -A x64 `
-            -DCMAKE_INSTALL_PREFIX="$env:GITHUB_WORKSPACE\\tracy-profiler-install" `
-            -DNO_ISA_EXTENSIONS=ON
-
-      - name: Build and install Tracy profiler
-        run: |
-          cmake --build tracy-profiler-build --config Release --target INSTALL --parallel
+          $tracy.features = @($tracy.features + "gui-tools" | Select-Object -Unique)
+          $manifest | ConvertTo-Json -Depth 100 | Set-Content $manifestPath
 
       - name: Configure CorsixTH with Tracy
         working-directory: corsixth
@@ -127,9 +111,7 @@ jobs:
           cmake --preset "%PRESET%" ^
             -DVCPKG_INSTALL_OPTIONS="--x-abi-tools-use-exact-versions" ^
             -DBUILD_ANIMVIEW=OFF ^
-            -DWITH_TRACY=ON ^
-            -DTracy_DIR="%GITHUB_WORKSPACE%\\tracy-install\\lib\\cmake\\Tracy" ^
-            -DCMAKE_PREFIX_PATH="%GITHUB_WORKSPACE%\\tracy-install"
+            -DWITH_TRACY=ON
 
       - name: Build CorsixTH
         working-directory: corsixth
@@ -148,25 +130,23 @@ jobs:
             --prefix "$env:GITHUB_WORKSPACE\\artifact" `
             --config RelWithDebInfo
 
-      - name: Add Tracy profiler and licence to package
+      - name: Add vcpkg Tracy tools to package
         run: |
-          $destination = "$env:GITHUB_WORKSPACE\\artifact\\CorsixTH\\Tracy"
-          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          $source = "$env:GITHUB_WORKSPACE\corsixth\vcpkg_installed\x64-windows-release\tools\tracy"
+          $destination = "$env:GITHUB_WORKSPACE\artifact\CorsixTH\Tracy"
 
-          $profiler = Get-ChildItem `
-            "$env:GITHUB_WORKSPACE\\tracy-profiler-install" `
-            -Filter tracy-profiler.exe -Recurse | Select-Object -First 1
-          if (-not $profiler) {
-            throw "tracy-profiler.exe was not installed"
+          if (-not (Test-Path $source)) {
+            throw "The vcpkg Tracy tools directory was not installed: $source"
           }
 
-          Copy-Item $profiler.FullName $destination
-          Copy-Item "$env:GITHUB_WORKSPACE\\tracy\\LICENSE" `
-            "$destination\\LICENSE-Tracy.txt"
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Copy-Item "$source\*" $destination -Recurse -Force
+
           @"
-          CorsixTH was compiled with Tracy $env:TRACY_VERSION enabled.
-          Start tracy-profiler.exe, then launch CorsixTH and connect to it.
-          "@ | Set-Content "$destination\\README.txt"
+          CorsixTH and these tools use the Tracy version selected by the
+          repository's vcpkg baseline. Start the Tracy profiler, then launch
+          CorsixTH and connect to it.
+          "@ | Set-Content "$destination\README.txt"
 
       - name: Verify portable package
         run: |
@@ -174,14 +154,19 @@ jobs:
           if (-not (Test-Path "$env:GITHUB_WORKSPACE\\artifact\\CorsixTH\\CorsixTH.exe")) {
             throw "CorsixTH.exe is missing from the portable package"
           }
-          if (-not (Test-Path "$env:GITHUB_WORKSPACE\\artifact\\CorsixTH\\Tracy\\tracy-profiler.exe")) {
-            throw "tracy-profiler.exe is missing from the portable package"
+          $profiler = Get-ChildItem `
+            "$env:GITHUB_WORKSPACE\artifact\CorsixTH\Tracy" `
+            -File -Recurse |
+            Where-Object { $_.Name -in @("Tracy.exe", "tracy-profiler.exe") } |
+            Select-Object -First 1
+          if (-not $profiler) {
+            throw "The Tracy GUI profiler is missing from the portable package"
           }
 
       - name: Upload portable build
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.ARTIFACT_NAME }}
+          name: ${{ steps.artifact-name.outputs.name }}
           path: artifact/CorsixTH
           if-no-files-found: error
           compression-level: 9
