@@ -148,7 +148,7 @@ jobs:
 
       - name: Add vcpkg Tracy tools to package
         run: |
-          $source = "$env:GITHUB_WORKSPACE\corsixth\vcpkg_installed\x64-windows-release\tools\tracy"
+          $source = "$env:GITHUB_WORKSPACE\corsixth\build\$env:PRESET\vcpkg_installed\x64-windows-release\tools\tracy"
           $destination = "$env:GITHUB_WORKSPACE\artifact\CorsixTH\Tracy"
 
           if (-not (Test-Path $source)) {
