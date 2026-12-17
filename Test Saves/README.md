@@ -3,7 +3,7 @@ This folder contains a test snapshot of a CorsixTH game based on the each releas
 A guide on what parameters create the test are also included below. You will need a copy of Theme Hospital to open these files.
 
 ----------------------------
-*Version 1.1 - November 2026*\
+*Version 1.2 - December 2026*\
 For layout guides see `layout_p1.png` and `layout_p4.png` and `plots.png`
 
 **Building a test save for release**\
@@ -53,12 +53,13 @@ Remove all staff from room once achieved (do not move during training to the ope
   b. Emergencies - always accept except for ones requiring surgery (operating theatre)\
   c. Epidemics - always declare epidemic\
   d. Earthquakes - repair machinery in warning quake\
-  e. Patient diagnoses - risk cure if confidence is >= 75% otherwise send home in all other cases.\
+  e. Patient diagnoses - risk cure if confidence is >= 75% otherwise send home in all other cases. Ask patients to wait if you are waiting on a second surgeon. \
   f. Salary raises - always accept\
   g. Do not manually move staff\
   12. Save game on September 1st labelled `xx test save` where xx is the release number e.g. 0.68.0
 
 -----------------------------
 Changelog:
+v1.2 - Update fax action if only one surgeon available (due to training still going on)
 v1.1 - Updated blocking off areas to new method for selection
 v1.0 - initial version
